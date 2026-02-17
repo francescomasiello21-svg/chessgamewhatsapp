@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Advanced Multiplayer Chess</title>
+
+<style>
+body {
+  margin: 0;
+  background: #111;
+  color: white;
+  font-family: Arial, sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+h1 { margin: 10px; }
+
+#board {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  width: 95vw;
+  max-width: 500px;
+  aspect-ratio: 1;
+  border: 3px solid white;
+}
+
+.square {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 6vw;
+  max-font-size: 40px;
+  cursor: pointer;
+}
+
+.white { background: #f0d9b5; }
+.black { background: #b58863; }
+
+.selected { outline: 4px solid yellow; }
+
+#status { margin: 10px; }
+
+#promotionModal {
+  position: fixed;
+  bottom: 0;
+  width: 100%;
+  background: #222;
+  display: none;
+  justify-content: center;
+  padding: 15px;
+  gap: 15px;
+}
+
+.promoteBtn {
+  font-size: 30px;
+  padding: 10px;
+  cursor: pointer;
+  background: #333;
+  border: 1px solid white;
+}
+
+button {
+  padding: 10px;
+  margin: 10px;
+  font-size: 16px;
+  cursor: pointer;
+}
+</style>
+</head>
+<body>
+
+<h1>♟️ Multiplayer Chess</h1>
+<div id="status">Connecting...</div>
+<div id="board"></div>
+<button onclick="resetGame()">Reset</button>
+
+<div id="promotionModal"></div>
+
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+
+<script>
+// 🔥 PASTE YOUR FIREBASE CONFIG HERE
+const firebaseConfig = {
+  apiKey: "YOUR_KEY",
+  authDomain: "YOUR_DOMAIN",
+  databaseURL: "YOUR_DB_URL",
+  projectId: "YOUR_ID",
+  storageBucket: "YOUR_BUCKET",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+const room = new URLSearchParams(location.search).get("room") || "defaultRoom";
+const gameRef = db.ref("chess/" + room);
+
+const boardEl = document.getElementById("board");
+const statusEl = document.getElementById("status");
+const promoEl = document.getElementById("promotionModal");
+
+let board = [];
+let currentPlayer = "white";
+let selected = null;
+let playerColor = null;
+let castlingRights = {
+  white: { king:true, rookA:true, rookH:true },
+  black: { king:true, rookA:true, rookH:true }
+};
+
+const pieces = {
+  r:"♜", n:"♞", b:"♝", q:"♛", k:"♚", p:"♟"
+};
+
+function initBoard() {
+  board = [
+    ["br","bn","bb","bq","bk","bb","bn","br"],
+    ["bp","bp","bp","bp","bp","bp","bp","bp"],
+    ["","","","","","","",""],
+    ["","","","","","","",""],
+    ["","","","","","","",""],
+    ["","","","","","","",""],
+    ["wp","wp","wp","wp","wp","wp","wp","wp"],
+    ["wr","wn","wb","wq","wk","wb","wn","wr"]
+  ];
+  currentPlayer="white";
+  updateDB();
+}
+
+function renderBoard() {
+  boardEl.innerHTML="";
+  board.forEach((row,r)=>{
+    row.forEach((sq,c)=>{
+      const div=document.createElement("div");
+      div.className="square "+((r+c)%2==0?"white":"black");
+      div.onclick=()=>handleClick(r,c);
+      if(sq){
+        div.textContent=pieces[sq[1]];
+        div.style.color=sq[0]=="w"?"white":"black";
+      }
+      boardEl.appendChild(div);
+    });
+  });
+  statusEl.textContent = playerColor ?
+    (currentPlayer==playerColor?"Your Turn":"Opponent Turn") :
+    "Spectating";
+}
+
+function handleClick(r,c){
+  if(playerColor!=currentPlayer) return;
+
+  const piece=board[r][c];
+  if(selected){
+    if(isValidMove(selected.r,selected.c,r,c)){
+      movePiece(selected.r,selected.c,r,c);
+    }
+    selected=null;
+    renderBoard();
+  } else if(piece && piece[0]==playerColor[0]){
+    selected={r,c};
+  }
+}
+
+function movePiece(r1,c1,r2,c2){
+  const piece=board[r1][c1];
+
+  // Castling
+  if(piece[1]=="k" && Math.abs(c2-c1)==2){
+    if(c2>c1){ // king side
+      board[r2][5]=board[r2][7];
+      board[r2][7]="";
+    } else { // queen side
+      board[r2][3]=board[r2][0];
+      board[r2][0]="";
+    }
+  }
+
+  board[r2][c2]=piece;
+  board[r1][c1]="";
+
+  // Promotion
+  if(piece[1]=="p" && (r2==0 || r2==7)){
+    showPromotion(r2,c2,piece[0]);
+    return;
+  }
+
+  currentPlayer=currentPlayer=="white"?"black":"white";
+  updateDB();
+}
+
+function showPromotion(r,c,color){
+  promoEl.style.display="flex";
+  ["q","r","b","n"].forEach(t=>{
+    const btn=document.createElement("div");
+    btn.className="promoteBtn";
+    btn.textContent=pieces[t];
+    btn.onclick=()=>{
+      board[r][c]=color+t;
+      promoEl.style.display="none";
+      currentPlayer=currentPlayer=="white"?"black":"white";
+      updateDB();
+    };
+    promoEl.appendChild(btn);
+  });
+}
+
+function isValidMove(r1,c1,r2,c2){
+  const piece=board[r1][c1];
+  const target=board[r2][c2];
+  if(target && target[0]==piece[0]) return false;
+
+  const dr=r2-r1;
+  const dc=c2-c1;
+  const type=piece[1];
+
+  switch(type){
+    case "p":
+      const dir=piece[0]=="w"?-1:1;
+      if(dc==0 && !target && dr==dir) return true;
+      if(dc==0 && !target && dr==2*dir && (r1==6||r1==1)) return true;
+      if(Math.abs(dc)==1 && dr==dir && target) return true;
+      break;
+    case "r":
+      if(dr==0||dc==0) return clearPath(r1,c1,r2,c2);
+      break;
+    case "b":
+      if(Math.abs(dr)==Math.abs(dc)) return clearPath(r1,c1,r2,c2);
+      break;
+    case "q":
+      if(dr==0||dc==0||Math.abs(dr)==Math.abs(dc))
+        return clearPath(r1,c1,r2,c2);
+      break;
+    case "n":
+      if((Math.abs(dr)==2&&Math.abs(dc)==1)||(Math.abs(dr)==1&&Math.abs(dc)==2)) return true;
+      break;
+    case "k":
+      if(Math.abs(dr)<=1&&Math.abs(dc)<=1) return true;
+      // Castling
+      if(dr==0 && Math.abs(dc)==2) return true;
+      break;
+  }
+  return false;
+}
+
+function clearPath(r1,c1,r2,c2){
+  let dr=Math.sign(r2-r1);
+  let dc=Math.sign(c2-c1);
+  let r=r1+dr,c=c1+dc;
+  while(r!=r2||c!=c2){
+    if(board[r][c]!="") return false;
+    r+=dr;c+=dc;
+  }
+  return true;
+}
+
+function updateDB(){
+  gameRef.set({board,currentPlayer});
+}
+
+gameRef.on("value",snap=>{
+  const data=snap.val();
+  if(!data){ initBoard(); return; }
+  board=data.board;
+  currentPlayer=data.currentPlayer;
+  renderBoard();
+});
+
+// Assign player color
+gameRef.child("players").transaction(players=>{
+  if(!players) players={};
+  if(!players.white) { players.white=true; playerColor="white"; }
+  else if(!players.black){ players.black=true; playerColor="black"; }
+  return players;
+});
+
+function resetGame(){ initBoard(); }
+
+</script>
+</body>
+</html>
